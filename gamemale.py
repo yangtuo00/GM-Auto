@@ -1170,7 +1170,13 @@ class Gamemale:
         这样标题里永远不会出现让人心里一紧的「未执行」；
         真的中断了也写「中止」，而不是留一个含义模糊的「未执行」。
         """
-        if self.run_mode in ("light", "check"):
+        if self.run_mode == "check":
+            return self.mode_label
+        # light 模式：已签到走轻量，标题保持「轻量执行」；
+        # 但若是本次补签成功，则显示真实签到结果，让人一眼看出今天已签到。
+        if self.run_mode == "light":
+            if str(self.sign_result).startswith(("签到成功", "今日已签到")):
+                return self.sign_result
             return self.mode_label
         if self.fatal_error and self.sign_result == "未执行":
             return "中止"
@@ -1272,17 +1278,34 @@ class Gamemale:
                         "用户 Cookie 模式：已带登录态，跳过登录流程"
                         "（因此不会触碰被 403 封死的 %s）"
                         % ", ".join(SPIDER_BLOCKED_PATHS))
-                if self.run_mode in ("light", "check"):
+                if self.run_mode == "check":
+                    # 自检模式：不签到、不写操作（由入口 send_mail=False 保证不发邮件）
                     self.main_logger.info(
-                        "%s 模式：跳过签到/抽奖/互动，仅抓取资产与签到统计"
-                        % self.mode_label)
-                    # 明确写出「这一步本次没做」，而不是留「未执行」——
-                    # 后者看起来像出错，实际上只是模式如此。
+                        "检查模式：跳过签到/抽奖/互动，仅抓取资产与签到统计")
                     self.sign_result = "%s（本次未签到）" % self.mode_label
                     self.exchange_result = "%s（本次跳过）" % self.mode_label
                     self.task_result = "%s（本次跳过）" % self.mode_label
-                    # 不签到，但面板照读 —— 这样 light 模式发的邮件里也有「连续 N 天」
                     self.fetch_sign_stats()
+                elif self.run_mode == "light":
+                    # 签到优先的轻量模式（full 先、light 后）：
+                    # 先做一次幂等签到探测 —— 已签返回「今日已签到」，未签则当场签上。
+                    # 只有确认「今天已经签过」，才按轻量跳过抽奖/互动（避免重复风控）；
+                    # 若本次其实是补签（之前 full 被丢弃），则照常做抽奖+互动，等同 full，
+                    # 绝不让 light 抢在签到前面、出现「收到邮件却没签到」的断签。
+                    self.main_logger.info("轻量模式：签到优先，先探测今日签到状态")
+                    self.sign_gamemale()
+                    if str(self.sign_result).startswith("今日已签到"):
+                        self.main_logger.info(
+                            "签到优先：今日已签到（full 已完成），按轻量模式跳过抽奖与互动")
+                        self.exchange_result = "轻量执行（今日已签，跳过）"
+                        self.task_result = "轻量执行（今日已签，跳过）"
+                    elif str(self.sign_result).startswith("签到成功"):
+                        self.main_logger.info(
+                            "签到优先：本次补签成功，执行抽奖与互动（等同 full）")
+                        self.daily_exchange()
+                        self.execute_interactive_tasks()
+                    if str(self.sign_result).startswith(("失败", "异常", "未知")):
+                        ok = False
                 else:
                     self.sign_gamemale()
                     # 兜底那次如果发现今天早就签过，说明主任务正常跑完了：
@@ -1311,7 +1334,11 @@ class Gamemale:
             if send_mail:
                 # 兜底那次撞上「今天已经签过」，说明主任务早就跑完了，
                 # 再发一封同样的报告只是噪音。真正补上的那天照常发。
-                if self.is_backup and str(self.sign_result).startswith("今日已签到"):
+                # 注意：light 是「签到优先的资产日报」，即使今日已签也要发邮件，
+                # 不能套用 full 兜底的跳过规则，否则 14:43 那封日报就没了。
+                skip_mail = (self.is_backup and self.run_mode != "light"
+                             and str(self.sign_result).startswith("今日已签到"))
+                if skip_mail:
                     self.main_logger.info("兜底运行：今天已签到，跳过邮件")
                 else:
                     self.send_notification()
