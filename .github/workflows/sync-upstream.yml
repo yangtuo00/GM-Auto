@@ -5,6 +5,8 @@ name: 'Sync Upstream Code'
 # 刻意不碰的东西：
 #   * .github/workflows/signin.yml —— 里面可能有你改过的定时时间/开关，覆盖会丢。
 #     它真需要更新时，日志里会给你一条 notice 提醒，你自己决定。
+#   * gamemale.py —— 本地做过定制（light 改为「签到优先」：先探测/补签，已签才走轻量），
+#     一旦被上游覆盖，定制就没了。上游若真修了 bug，需要你手动比对合并。
 #   * README.md / asset_record.json / gold_record.txt —— 属于你的仓库，不是公共代码
 #   * Secrets —— 工作流完全接触不到，永远不会被改
 #
@@ -26,7 +28,8 @@ env:
   UPSTREAM: Highboed/GM-All-In-One
   BRANCH: main
   # 只同步「代码」。加文件请一并加到这一行。
-  FILES: 'gm_gate.py gamemale.py get_user_cookie.py requirements.txt'
+  # 注意：gamemale.py 已刻意移出同步列表（本地有 light 签到优先定制，不能被覆盖）。
+  FILES: 'gm_gate.py get_user_cookie.py requirements.txt'
 
 jobs:
   sync:
