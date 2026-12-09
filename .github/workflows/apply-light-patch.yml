@@ -1,0 +1,142 @@
+name: 'Apply Light Patch (one-shot)'
+
+# 一次性工作流：把内嵌的 -U0 补丁应用到 main，md5 双重校验通过后提交推送，
+# 然后删除本文件，不在仓库留任何残留。
+
+on:
+  push:
+    paths:
+      - '.github/workflows/apply-light-patch.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: 写入并校验补丁
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mini.diff" <<'PATCH_EOF'
+          diff --git a/.github/workflows/signin.yml b/.github/workflows/signin.yml
+          index 8c99c21..515023a 100644
+          --- a/.github/workflows/signin.yml
+          +++ b/.github/workflows/signin.yml
+          @@ -5 +5 @@ name: 'GameMale Auto Sign-in'
+          -#  - 每天 14:43（北京时间）轻量：只做 破门 → 登录 → 抓资产 → 发邮件，避免重复互动触发风控
+          +#  - 每天 14:43（北京时间）轻量（签到优先）：先探测/补签，已签才走轻量，只抓资产发日报、不重复互动
+          @@ -55 +55,3 @@ jobs:
+          -      # 定时任务：第二个 cron 走轻量模式；手动触发则用输入值
+          +      # 00:17 / 20:17 走 full；14:43 走 light（签到优先：先探测/补签，已签才轻量抓资产）。
+          +      # 手动触发用输入值（full / light / check）。
+          +      # light 的「签到优先」逻辑在 gamemale.py 的 run() 里实现。
+          diff --git a/.github/workflows/sync-upstream.yml b/.github/workflows/sync-upstream.yml
+          index b53d4db..0fe055a 100644
+          --- a/.github/workflows/sync-upstream.yml
+          +++ b/.github/workflows/sync-upstream.yml
+          @@ -7,0 +8,2 @@ name: 'Sync Upstream Code'
+          +#   * gamemale.py —— 本地做过定制（light 改为「签到优先」：先探测/补签，已签才走轻量），
+          +#     一旦被上游覆盖，定制就没了。上游若真修了 bug，需要你手动比对合并。
+          @@ -29 +31,2 @@ env:
+          -  FILES: 'gm_gate.py gamemale.py get_user_cookie.py requirements.txt'
+          +  # 注意：gamemale.py 已刻意移出同步列表（本地有 light 签到优先定制，不能被覆盖）。
+          +  FILES: 'gm_gate.py get_user_cookie.py requirements.txt'
+          diff --git a/README.md b/README.md
+          index 41b81a7..220ea24 100644
+          --- a/README.md
+          +++ b/README.md
+          @@ -112 +112 @@
+          -| 每天 **14:43** | `light` 轻量：破门 → 登录 → 抓资产 → 报告邮件（零写操作） |
+          +| 每天 **14:43** | `light` 签到优先：先探测/补签，已签才走轻量（只抓资产+发日报，不重复抽奖互动） |
+          @@ -362 +362 @@ python gamemale.py --reset-record    # 不需要账号密码、不联网
+          -| 每周一 11:00 把上游的 `gm_gate.py` / `gamemale.py` / `get_user_cookie.py` / `requirements.txt` 拉过来覆盖 | **不碰任何 Secret** —— 账号密码、Cookie、邮箱一个都不会动 |
+          +| 每周一 11:00 把上游的 `gm_gate.py` / `get_user_cookie.py` / `requirements.txt` 拉过来覆盖 | **不碰任何 Secret** —— 账号密码、Cookie、邮箱一个都不会动 |
+          @@ -363,0 +364 @@ python gamemale.py --reset-record    # 不需要账号密码、不联网
+          +| | **不碰 `gamemale.py`** —— 本地已把 light 改成「签到优先」，避免被上游覆盖；上游若修 bug 需手动比对合并 |
+          @@ -419 +420 @@ python gamemale.py --reset-record    # 不需要账号密码、不联网
+          -| 1 | **邮件显示连续签到天数** | 「核心签到」那一行后面直接带上 `🔥 连续签到 39 天（累计 192 天 · 签到 Lv.7 · 今日排名 1985）`，邮件标题也会带 `· 连签 39 天`。`light` / `check` 模式不签到但同样读面板，所以每封邮件都有 |
+          +| 1 | **邮件显示连续签到天数** | 「核心签到」那一行后面直接带上 `🔥 连续签到 39 天（累计 192 天 · 签到 Lv.7 · 今日排名 1985）`，邮件标题也会带 `· 连签 39 天`。`check` 模式不签到；`light` 为签到优先（先探测/补签，已签才走轻量），两者都读面板，所以每封邮件都有 |
+          diff --git a/gamemale.py b/gamemale.py
+          index 20d3923..05c52a8 100644
+          --- a/gamemale.py
+          +++ b/gamemale.py
+          @@ -1173 +1173,7 @@ class Gamemale:
+          -        if self.run_mode in ("light", "check"):
+          +        if self.run_mode == "check":
+          +            return self.mode_label
+          +        # light 模式：已签到走轻量，标题保持「轻量执行」；
+          +        # 但若是本次补签成功，则显示真实签到结果，让人一眼看出今天已签到。
+          +        if self.run_mode == "light":
+          +            if str(self.sign_result).startswith(("签到成功", "今日已签到")):
+          +                return self.sign_result
+          @@ -1275 +1281,2 @@ class Gamemale:
+          -                if self.run_mode in ("light", "check"):
+          +                if self.run_mode == "check":
+          +                    # 自检模式：不签到、不写操作（由入口 send_mail=False 保证不发邮件）
+          @@ -1277,4 +1284 @@ class Gamemale:
+          -                        "%s 模式：跳过签到/抽奖/互动，仅抓取资产与签到统计"
+          -                        % self.mode_label)
+          -                    # 明确写出「这一步本次没做」，而不是留「未执行」——
+          -                    # 后者看起来像出错，实际上只是模式如此。
+          +                        "检查模式：跳过签到/抽奖/互动，仅抓取资产与签到统计")
+          @@ -1284 +1287,0 @@ class Gamemale:
+          -                    # 不签到，但面板照读 —— 这样 light 模式发的邮件里也有「连续 N 天」
+          @@ -1285,0 +1289,20 @@ class Gamemale:
+          +                elif self.run_mode == "light":
+          +                    # 签到优先的轻量模式（full 先、light 后）：
+          +                    # 先做一次幂等签到探测 —— 已签返回「今日已签到」，未签则当场签上。
+          +                    # 只有确认「今天已经签过」，才按轻量跳过抽奖/互动（避免重复风控）；
+          +                    # 若本次其实是补签（之前 full 被丢弃），则照常做抽奖+互动，等同 full，
+          +                    # 绝不让 light 抢在签到前面、出现「收到邮件却没签到」的断签。
+          +                    self.main_logger.info("轻量模式：签到优先，先探测今日签到状态")
+          +                    self.sign_gamemale()
+          +                    if str(self.sign_result).startswith("今日已签到"):
+          +                        self.main_logger.info(
+          +                            "签到优先：今日已签到（full 已完成），按轻量模式跳过抽奖与互动")
+          +                        self.exchange_result = "轻量执行（今日已签，跳过）"
+          +                        self.task_result = "轻量执行（今日已签，跳过）"
+          +                    elif str(self.sign_result).startswith("签到成功"):
+          +                        self.main_logger.info(
+          +                            "签到优先：本次补签成功，执行抽奖与互动（等同 full）")
+          +                        self.daily_exchange()
+          +                        self.execute_interactive_tasks()
+          +                    if str(self.sign_result).startswith(("失败", "异常", "未知")):
+          +                        ok = False
+          @@ -1314 +1337,5 @@ class Gamemale:
+          -                if self.is_backup and str(self.sign_result).startswith("今日已签到"):
+          +                # 注意：light 是「签到优先的资产日报」，即使今日已签也要发邮件，
+          +                # 不能套用 full 兜底的跳过规则，否则 14:43 那封日报就没了。
+          +                skip_mail = (self.is_backup and self.run_mode != "light"
+          +                             and str(self.sign_result).startswith("今日已签到"))
+          +                if skip_mail:
+          PATCH_EOF
+          actual=$(md5sum "$RUNNER_TEMP/mini.diff" | cut -d' ' -f1)
+          echo "patch md5: $actual"
+          [ "$actual" = "5fb0643a09f087a3a5ba178703b53d31" ] || { echo "::error::补丁校验失败（内容在传输中被改动），未做任何修改"; exit 1; }
+
+      - name: 应用补丁并校验结果
+        run: |
+          set -euo pipefail
+          git apply --unidiff-zero --verbose "$RUNNER_TEMP/mini.diff"
+          test "$(md5sum gamemale.py | cut -d' ' -f1)" = "8521895358b9be78b6249089030c82ce"
+          test "$(md5sum README.md | cut -d' ' -f1)" = "e6711f15f7a0bf6772afc01ee251b2c1"
+          test "$(md5sum .github/workflows/signin.yml | cut -d' ' -f1)" = "e51c89e14c5168c12ce2b5c59cac7b43"
+          test "$(md5sum .github/workflows/sync-upstream.yml | cut -d' ' -f1)" = "1f48656356913872db214daa71940fb1"
+          python3 -m py_compile gamemale.py
+          echo "md5 四项全部匹配，py_compile 通过"
+
+      - name: 提交并推送
+        run: |
+          set -euo pipefail
+          rm -f .github/workflows/apply-light-patch.yml
+          git config user.name "yangtuo00"
+          git config user.email "86921928+yangtuo00@users.noreply.github.com"
+          git add -A
+          git diff --cached --stat
+          git commit -m "feat(signin): light 模式改为签到优先，先探测/补签再决定是否轻量" -m "gamemale.py: run() 拆分 light 与 check，light 先做幂等签到探测；已签跳过抽奖互动，补签成功等同 full；签到失败判任务失败。finally 邮件规则排除 light，保证 14:43 资产日报照发。headline() light 补签时显示真实签到结果。signin.yml: 14:43 保持 light 并补注释。sync-upstream.yml: FILES 移除 gamemale.py 防覆盖。README.md: 同步更新三处说明。"
+          git push
