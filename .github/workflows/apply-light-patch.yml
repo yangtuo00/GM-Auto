@@ -1,7 +1,7 @@
 name: 'Apply Light Patch (one-shot)'
 
-# 一次性工作流：把内嵌的 -U0 补丁应用到 main，md5 双重校验通过后提交推送，
-# 然后删除本文件，不在仓库留任何残留。
+# 一次性工作流：把内嵌的 -U0 补丁应用到 main，归一化 md5 校验通过后提交推送，
+# 然后删除本文件，不在仓库留任何残留。失败时把 diag.log 回传到仓库便于排查。
 
 on:
   push:
@@ -121,21 +121,49 @@ jobs:
 
       - name: 应用补丁并校验结果
         run: |
-          set -euo pipefail
-          git apply --unidiff-zero --verbose "$RUNNER_TEMP/mini.diff"
-          test "$(md5sum gamemale.py | cut -d' ' -f1)" = "8521895358b9be78b6249089030c82ce"
-          test "$(md5sum README.md | cut -d' ' -f1)" = "e6711f15f7a0bf6772afc01ee251b2c1"
-          test "$(md5sum .github/workflows/signin.yml | cut -d' ' -f1)" = "e51c89e14c5168c12ce2b5c59cac7b43"
-          test "$(md5sum .github/workflows/sync-upstream.yml | cut -d' ' -f1)" = "1f48656356913872db214daa71940fb1"
-          python3 -m py_compile gamemale.py
-          echo "md5 四项全部匹配，py_compile 通过"
+          set +e
+          {
+            echo "=== env ==="
+            git --version
+            echo "autocrlf=$(git config --get core.autocrlf || echo unset)"
+            echo "=== apply ==="
+            git apply --unidiff-zero --verbose "$RUNNER_TEMP/mini.diff"
+            echo "apply_rc=$?"
+            echo "=== 归一化 md5（去 CR，与换行风格无关） ==="
+            for f in gamemale.py README.md .github/workflows/signin.yml .github/workflows/sync-upstream.yml; do
+              printf '%s %s\n' "$f" "$(tr -d '\r' < "$f" | md5sum | cut -d' ' -f1)"
+            done
+            echo "=== py_compile ==="
+            python3 -m py_compile gamemale.py && echo compile_ok || echo compile_fail
+            echo "=== diff stat ==="
+            git diff --stat
+          } > diag.log 2>&1
+          cat diag.log
+          ok=1
+          chk() { [ "$(tr -d '\r' < "$1" | md5sum | cut -d' ' -f1)" = "$2" ] || { echo "MISMATCH: $1"; ok=0; }; }
+          chk gamemale.py 95e37e58e17cf2afaa91312220a99bb0
+          chk README.md d2c6c88c8353fcb3e958fe9a335cf1c6
+          chk .github/workflows/signin.yml c7e9d45b73c9d37bb16420903fe6554e
+          chk .github/workflows/sync-upstream.yml dae47a99c1c43ba365adc8aae7a81890
+          python3 -m py_compile gamemale.py || ok=0
+          echo "ok=$ok"
+          if [ "$ok" = "1" ]; then rm -f diag.log; else echo "VERIFY_FAILED" >> diag.log; exit 1; fi
 
-      - name: 提交并推送
+      - name: 提交或回传诊断
+        if: always()
         run: |
-          set -euo pipefail
-          rm -f .github/workflows/apply-light-patch.yml
+          set +e
           git config user.name "yangtuo00"
           git config user.email "86921928+yangtuo00@users.noreply.github.com"
+          if [ -f diag.log ]; then
+            echo "::error::补丁应用或校验失败，诊断已回传 diag.log"
+            git checkout -- gamemale.py README.md .github/workflows/signin.yml .github/workflows/sync-upstream.yml 2>/dev/null
+            git add -f diag.log
+            git commit -m "diag: light 补丁应用失败诊断"
+            git push
+            exit 1
+          fi
+          rm -f .github/workflows/apply-light-patch.yml
           git add -A
           git diff --cached --stat
           git commit -m "feat(signin): light 模式改为签到优先，先探测/补签再决定是否轻量" -m "gamemale.py: run() 拆分 light 与 check，light 先做幂等签到探测；已签跳过抽奖互动，补签成功等同 full；签到失败判任务失败。finally 邮件规则排除 light，保证 14:43 资产日报照发。headline() light 补签时显示真实签到结果。signin.yml: 14:43 保持 light 并补注释。sync-upstream.yml: FILES 移除 gamemale.py 防覆盖。README.md: 同步更新三处说明。"
